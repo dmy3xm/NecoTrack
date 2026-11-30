@@ -118,6 +118,7 @@
         <div class="field-label" data-i18n="fldStatus"></div>
         <div class="status-row">
           <button class="status-btn" data-status="CURRENT"   onclick="setModalStatus('CURRENT')"   data-i18n="status.CURRENT"></button>
+          <button class="status-btn" data-status="REPEATING" onclick="setModalStatus('REPEATING')" data-i18n="exportRepeating" hidden></button>
           <button class="status-btn" data-status="COMPLETED" onclick="setModalStatus('COMPLETED')" data-i18n="status.COMPLETED"></button>
           <button class="status-btn" data-status="PLANNING"  onclick="setModalStatus('PLANNING')"  data-i18n="status.PLANNING"></button>
           <button class="status-btn" data-status="PAUSED"    onclick="setModalStatus('PAUSED')"    data-i18n="status.PAUSED"></button>
@@ -135,6 +136,11 @@
           <input type="number" id="modal-progress" min="0" value="0" oninput="clampProgress()">
           <span>/ <span id="modal-total">?</span> <span data-i18n="epShort"></span></span>
           <button class="btn-prog" onclick="adjustProgress(1)">+</button>
+          <button type="button" class="btn-rewatch-quiet" id="btn-rewatch" data-i18n-title="rewatchHint" hidden></button>
+          <div class="repeat-inline-edit" id="repeat-inline" hidden>
+            <span data-i18n="rewatchCountLabel"></span>
+            <input type="number" id="modal-repeat" min="0" max="999" value="0">
+          </div>
         </div>
       </div>
       <div class="field-group">

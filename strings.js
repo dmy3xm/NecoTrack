@@ -18,6 +18,13 @@ const T = {
   // edit modal
   fldStatus: 'Статус', fldScore: 'Оцінка', fldProgress: 'Прогрес', fldNotes: 'Нотатки',
   notesPlaceholder: 'Твої особисті нотатки…', epShort: 'еп',
+  rewatch: 'Передивитись',
+  rewatchHint: 'Натисни — передивитись знову · Утримай — вказати кількість повторів',
+  rewatchCountLabel: 'повторів:',
+  rewatchPending: 'Повторний перегляд — натисни «Зберегти»',
+  rewatchStarted: 'Повторний перегляд розпочато (у вкладці «Дивлюсь»)',
+  rewatchDone: 'Повторний перегляд завершено! 🎉',
+  repeatTitle: n => `Повторних переглядів: ${n}`,
   delete: '🗑 Видалити', cancel: 'Скасувати', save: 'Зберегти', close: 'Закрити',
   // list / stats / rows
   empty: 'Тут ще нічого немає', emptyAlt: 'Порожньо',
@@ -110,6 +117,7 @@ const T = {
   exportFailed: 'Не вдалося скопіювати',
   exportHeader: (name, date, n) => `NecoTrack · список аніме ${name} · ${date} · ${n} аніме`,
   exportScore: 'оцінка',
+  exportRepeats: 'повторів:',
   exportRepeating: 'Передивляюсь',   // not in `status`: that map also drives the add-to-list buttons
   // enum → label maps (used by both HTML data-i18n and JS)
   status:      { CURRENT:'Дивлюсь', COMPLETED:'Переглянуто', PLANNING:'Планую', PAUSED:'Призупинено', DROPPED:'Закинуто' },

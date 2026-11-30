@@ -23,6 +23,7 @@
     --yellow: #ffd166;
     --red:    #ff7070;
     --blue:   #7eb8e8;
+    --repeat: #a8b4e8;
 
     /* Posters: one value, so a badge clipped by its container lines up with the
        art no matter which surface it is on. Tiny thumbs get the smaller one. */
@@ -870,10 +871,30 @@
     letter-spacing: 0.4px;
   }
   .status-CURRENT   { background: rgba(130,212,160,0.15); color: var(--green); }
+  .status-REPEATING { background: rgba(168,180,232,0.15); color: var(--repeat); }
   .status-COMPLETED { background: rgba(144,188,216,0.15); color: var(--blue); }
   .status-PLANNING  { background: rgba(240,168,152,0.15); color: var(--accent); }
   .status-DROPPED   { background: rgba(232,120,120,0.15); color: var(--red); }
   .status-PAUSED    { background: rgba(240,200,120,0.15); color: var(--yellow); }
+
+  .repeat-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 8px;
+    background: var(--surface3);
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .repeat-badge svg {
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+    display: block;
+  }
 
   .progress-text {
     font-size: 11px;
@@ -1101,6 +1122,7 @@
     font-family: 'DM Sans', sans-serif;
   }
   .status-btn.active-CURRENT   { background: rgba(130,212,160,0.15); border-color: var(--green); color: var(--green); }
+  .status-btn.active-REPEATING { background: rgba(168,180,232,0.15); border-color: var(--repeat); color: var(--repeat); }
   .status-btn.active-COMPLETED { background: rgba(144,188,216,0.15); border-color: var(--blue); color: var(--blue); }
   .status-btn.active-PLANNING  { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
   .status-btn.active-DROPPED   { background: rgba(232,120,120,0.15); border-color: var(--red); color: var(--red); }
@@ -1110,8 +1132,9 @@
     display: flex;
     align-items: center;
     gap: 7px;
+    flex-wrap: wrap;
   }
-  .progress-row input[type=number] {
+  .progress-row > input[type=number] {
     background: var(--surface2);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -1124,8 +1147,8 @@
     text-align: center;
     transition: border-color 0.15s;
   }
-  .progress-row input:focus { border-color: var(--accent); }
-  .progress-row span { color: var(--text-dim); font-size: 13px; }
+  .progress-row > input:focus { border-color: var(--accent); }
+  .progress-row > span { color: var(--text-dim); font-size: 13px; }
 
   .btn-prog {
     background: var(--surface2);
@@ -1141,6 +1164,66 @@
     transition: border-color 0.15s, color 0.15s;
   }
   .btn-prog:hover { border-color: var(--accent); color: var(--accent); }
+
+  .btn-rewatch-quiet {
+    position: relative;
+    overflow: hidden;
+    margin-left: auto;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-dim);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+    transition: border-color 0.15s, color 0.15s;
+  }
+  .btn-rewatch-quiet[hidden],
+  .repeat-inline-edit[hidden] { display: none; }
+  .btn-rewatch-quiet svg { width: 13px; height: 13px; flex-shrink: 0; display: block; }
+  .btn-rewatch-quiet:hover { border-color: var(--border-hi); color: var(--text); }
+  .btn-rewatch-quiet::after {
+    content: '';
+    position: absolute;
+    left: 0; bottom: 0; top: 0;
+    width: 0%;
+    background: var(--accent-dim);
+    pointer-events: none;
+  }
+  .btn-rewatch-quiet.holding::after {
+    width: 100%;
+    transition: width 0.55s linear;
+  }
+
+  .repeat-inline-edit {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .repeat-inline-edit input[type=number] {
+    background: var(--surface2);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-xs);
+    color: var(--text);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 13px;
+    padding: 5px 6px;
+    width: 58px;
+    outline: none;
+    text-align: center;
+  }
 
   textarea.notes-input {
     background: var(--surface2);

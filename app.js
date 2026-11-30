@@ -10,9 +10,15 @@ let editingEntry = null;
 let modalScore = 0;
 let modalStatus = '';
 let modalStatusTouched = false;
+let modalPreRewatchProg = null;
+let savingEntry = false;
+const quickPlusBusy = new Set();
 let mediaCache = {};
 let topYear = 'all';
 let topCache = {};   // year -> { rows, page, hasNext, source }
+
+const REPEAT_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.55"/><path d="M13.2 2.4v2.6h-2.6"/></svg>`;
+const statusLabel = s => s === 'REPEATING' ? T.exportRepeating : (T.status[s] || s);
 
 // Formats that count as a main series; anything else is side content.
 const MAIN_FORMATS = ['TV', 'TV_SHORT'];
@@ -116,6 +122,7 @@ async function fetchList(userId) {
             status
             score(format: POINT_10)
             progress
+            repeat
             notes
             updatedAt
             media {
@@ -148,14 +155,14 @@ async function fetchList(userId) {
   return entries;
 }
 
-async function updateEntry(listId, status, score, progress, notes) {
+async function updateEntry(listId, status, score, progress, notes, repeat) {
   return gql(`
-    mutation($id: Int, $status: MediaListStatus, $score: Float, $progress: Int, $notes: String) {
-      SaveMediaListEntry(id: $id, status: $status, score: $score, progress: $progress, notes: $notes) {
-        id status score progress notes
+    mutation($id: Int, $status: MediaListStatus, $score: Float, $progress: Int, $notes: String, $repeat: Int) {
+      SaveMediaListEntry(id: $id, status: $status, score: $score, progress: $progress, notes: $notes, repeat: $repeat) {
+        id status score(format: POINT_10) progress repeat notes
       }
     }
-  `, { id: listId, status, score, progress, notes });
+  `, { id: listId, status, score, progress, notes, repeat });
 }
 
 // ── GROUPING ──
@@ -627,7 +634,7 @@ async function addEntry(mediaId, status) {
   const data = await gql(`
     mutation($mediaId: Int, $status: MediaListStatus) {
       SaveMediaListEntry(mediaId: $mediaId, status: $status) {
-        id status score progress notes updatedAt
+        id status score(format: POINT_10) progress repeat notes updatedAt
         media {
           id idMal title { romaji english } coverImage { medium large }
           format episodes season seasonYear
@@ -690,7 +697,9 @@ function renderList() {
 
   let filtered = currentTab === 'ALL'
     ? [...allEntries]
-    : allEntries.filter(e => e.status === currentTab);
+    : currentTab === 'CURRENT'
+      ? allEntries.filter(e => e.status === 'CURRENT' || e.status === 'REPEATING')
+      : allEntries.filter(e => e.status === currentTab);
 
   if (search) {
     filtered = filtered.filter(e => fuzzyMatch(search, getTitle(e.media))
@@ -716,7 +725,7 @@ function renderStats(entries) {
   const total = entries.length;
   const scored = entries.filter(e => e.score > 0);
   const avgScore = scored.length ? (scored.reduce((s,e)=>s+e.score,0)/scored.length).toFixed(1) : '—';
-  const eps = entries.reduce((s,e)=>s+(e.progress||0),0);
+  const eps = entries.reduce((s, e) => s + (e.progress || 0) + (e.repeat || 0) * (e.media.episodes || 0), 0);
   bar.innerHTML = `
     <div class="stat-chip"><strong>${total}</strong> ${T.statAnime}</div>
     <div class="stat-chip"><strong>${avgScore}</strong> ${T.statAvg}</div>
@@ -803,17 +812,21 @@ function progressBar(prog, eps) {
 
 // One row for both grouped seasons (variant 'season') and standalone cards (variant 'standalone').
 function rowHTML(entry, variant) {
-  const m = entry.media, eps = m.episodes, prog = entry.progress || 0;
+  const m = entry.media, eps = m.episodes, prog = entry.progress || 0, rep = entry.repeat || 0;
   const cover = m.coverImage.large || m.coverImage.medium;
   const scored = entry.score > 0, isDone = eps && prog >= eps;
   const metaClass = variant === 'season' ? 'season-submeta' : 'standalone-meta';
+  const repeatBadge = rep > 0
+    ? `<span class="repeat-badge" title="${esc(T.repeatTitle(rep))}">${REPEAT_SVG}${rep}</span>`
+    : '';
   return `
     <div class="${variant}-row" style="cursor:pointer" onclick="openInfoModal(${m.id})">
       ${posterHTML(m, variant === 'season' ? 'lg' : 'xl')}
       <div class="${variant}-info">
         <div class="${variant}-title">${getTitle(m)}</div>
         <div class="${metaClass}">
-          <span class="status-badge status-${entry.status}">${T.status[entry.status] || entry.status}</span>
+          <span class="status-badge status-${entry.status}">${statusLabel(entry.status)}</span>
+          ${repeatBadge}
           <span class="progress-text">${prog}${eps ? '/'+eps : ''} ${T.epShort}</span>
         </div>
         ${progressBar(prog, eps)}
@@ -836,28 +849,44 @@ function toggleGroup(id) {
 
 // ── QUICK +1 ──
 async function quickPlus(entryId) {
+  if (quickPlusBusy.has(entryId)) return;
   const entry = allEntries.find(e => e.id === entryId);
   if (!entry) return;
   const total = entry.media.episodes || 99999;
   const newProg = Math.min((entry.progress || 0) + 1, total);
-  try {
-    const newStatus = ['PLANNING', 'PAUSED', 'DROPPED'].includes(entry.status) ? 'CURRENT' : entry.status;
-    await updateEntry(entry.id, newStatus, entry.score, newProg, entry.notes);
-    entry.progress = newProg;
-    entry.status = newStatus;
-    let justCompleted = false;
-    if (entry.media.episodes && newProg >= entry.media.episodes && entry.status === 'CURRENT') {
-      entry.status = 'COMPLETED';
-      await updateEntry(entry.id, 'COMPLETED', entry.score, newProg, entry.notes);
-      showToast(T.completed);
-      justCompleted = true;
-    } else {
-      showToast(T.toastProgress(newProg, entry.media.episodes));
+  const wasRepeating = entry.status === 'REPEATING';
+  let newStatus = ['PLANNING', 'PAUSED', 'DROPPED'].includes(entry.status) ? 'CURRENT' : entry.status;
+  let newRepeat = entry.repeat || 0;
+  let finishedFirst = false;
+  let finishedRewatch = false;
+
+  if (entry.media.episodes && newProg >= entry.media.episodes) {
+    if (newStatus === 'REPEATING') {
+      newStatus = 'COMPLETED';
+      newRepeat += 1;
+      finishedRewatch = true;
+    } else if (newStatus === 'CURRENT') {
+      newStatus = 'COMPLETED';
+      finishedFirst = true;
     }
+  }
+
+  quickPlusBusy.add(entryId);
+  try {
+    const res = await updateEntry(entry.id, newStatus, entry.score, newProg, entry.notes, newRepeat);
+    const saved = res?.SaveMediaListEntry;
+    entry.progress = saved ? saved.progress : newProg;
+    entry.status = saved ? saved.status : newStatus;
+    entry.repeat = saved && saved.repeat != null ? saved.repeat : newRepeat;
+    if (finishedRewatch) showToast(T.rewatchDone);
+    else if (finishedFirst) showToast(T.completed);
+    else showToast(T.toastProgress(entry.progress, entry.media.episodes));
     renderList();
-    if (justCompleted) maybeSuggestSequel(entry);
+    if (finishedFirst && !wasRepeating) maybeSuggestSequel(entry);
   } catch(e) {
     showToast(T.errPrefix + e.message);
+  } finally {
+    quickPlusBusy.delete(entryId);
   }
 }
 
@@ -1244,7 +1273,7 @@ function topFindSearchMore() {
 // you are watching. Landing on an empty screen would be worse than not moving
 // at all, so the whole list stands in whenever nothing is in progress.
 function goHome() {
-  const tab = allEntries.some(e => e.status === 'CURRENT') ? 'CURRENT' : 'ALL';
+  const tab = allEntries.some(e => e.status === 'CURRENT' || e.status === 'REPEATING') ? 'CURRENT' : 'ALL';
   const btn = document.querySelector(`.tab[data-tab="${tab}"]`);
   if (!btn) return;
   // A stale search would leave home looking half-empty for no visible reason.
@@ -1270,12 +1299,56 @@ function toggleGrouping(enabled) {
 }
 
 // ── MODAL ──
+function syncModalStatusButtons() {
+  document.querySelectorAll('#edit-modal .status-btn').forEach(b => {
+    const isRep = b.dataset.status === 'REPEATING';
+    if (isRep) b.hidden = modalStatus !== 'REPEATING';
+    b.className = 'status-btn';
+    if (b.dataset.status === modalStatus) b.classList.add('active-' + modalStatus);
+  });
+}
+
+function syncRewatchControl() {
+  const btn = $('btn-rewatch');
+  const inline = $('repeat-inline');
+  btn.classList.remove('holding');
+  inline.hidden = true;
+  if (modalStatus === 'COMPLETED') {
+    btn.hidden = false;
+    btn.innerHTML = `${REPEAT_SVG}<span>${esc(T.rewatch)}</span>`;
+  } else {
+    btn.hidden = true;
+  }
+}
+
+function openRepeatInline() {
+  if (!editingEntry) return;
+  $('btn-rewatch').hidden = true;
+  $('repeat-inline').hidden = false;
+  const inp = $('modal-repeat');
+  inp.focus();
+  inp.select();
+}
+
+function startRewatchFromModal() {
+  if (!editingEntry) return;
+  modalPreRewatchProg = parseInt($('modal-progress').value) || 0;
+  modalStatus = 'REPEATING';
+  modalStatusTouched = true;
+  $('modal-progress').value = 0;
+  syncModalStatusButtons();
+  syncRewatchControl();
+  showToast(T.rewatchPending);
+}
+
 function openModal(entryJson) {
-  const entry = typeof entryJson === 'string' ? JSON.parse(entryJson) : entryJson;
+  const parsed = typeof entryJson === 'string' ? JSON.parse(entryJson) : entryJson;
+  const entry = allEntries.find(e => e.id === parsed.id) || parsed;
   editingEntry = entry;
   modalScore = entry.score || 0;
   modalStatus = entry.status;
   modalStatusTouched = false;
+  modalPreRewatchProg = null;
 
   $('modal-cover').src = entry.media.coverImage.large || entry.media.coverImage.medium;
   $('modal-title').textContent = getTitle(entry.media);
@@ -1285,6 +1358,7 @@ function openModal(entryJson) {
   if (entry.media.episodes) $('modal-progress').max = entry.media.episodes;
   else $('modal-progress').removeAttribute('max');
   $('modal-total').textContent = entry.media.episodes || '?';
+  $('modal-repeat').value = entry.repeat || 0;
   $('modal-notes').value = entry.notes || '';
 
   const sr = $('score-row');
@@ -1297,10 +1371,8 @@ function openModal(entryJson) {
     sr.appendChild(btn);
   }
 
-  document.querySelectorAll('.status-btn').forEach(b => {
-    b.className = 'status-btn';
-    if (b.dataset.status === modalStatus) b.classList.add('active-' + modalStatus);
-  });
+  syncModalStatusButtons();
+  syncRewatchControl();
 
   $('edit-modal').classList.add('open');
 }
@@ -1308,15 +1380,18 @@ function openModal(entryJson) {
 function closeModal() {
   $('edit-modal').classList.remove('open');
   editingEntry = null;
+  modalPreRewatchProg = null;
 }
 
 function setModalStatus(s) {
+  // Restore pre-rewatch progress if the user tapped Rewatch then changed their mind before saving.
+  if (modalStatus === 'REPEATING' && s === 'COMPLETED' && modalPreRewatchProg !== null && (parseInt($('modal-progress').value) || 0) === 0) {
+    $('modal-progress').value = modalPreRewatchProg;
+  }
   modalStatus = s;
   modalStatusTouched = true;
-  document.querySelectorAll('.status-btn').forEach(b => {
-    b.className = 'status-btn';
-    if (b.dataset.status === s) b.classList.add('active-' + s);
-  });
+  syncModalStatusButtons();
+  syncRewatchControl();
 }
 
 function clampProgress() {
@@ -1336,35 +1411,60 @@ function adjustProgress(delta) {
 }
 
 async function saveEntry() {
-  if (!editingEntry) return;
+  if (!editingEntry || savingEntry) return;
   const total = editingEntry.media.episodes || 0;
   const raw = parseInt($('modal-progress').value) || 0;
-  const progress = total ? Math.max(0, Math.min(total, raw)) : Math.max(0, raw);
+  let progress = total ? Math.max(0, Math.min(total, raw)) : Math.max(0, raw);
+  let repeat = Math.max(0, Math.min(999, parseInt($('modal-repeat').value) || 0));
   const notes = $('modal-notes').value;
   const wasCompleted = editingEntry.status === 'COMPLETED';
+  const wasRepeating = editingEntry.status === 'REPEATING';
 
   // Mirror quickPlus: watching an episode can start or finish a title. Only a
   // real increase counts, and an explicit pick in the status row always wins.
   let status = modalStatus;
   if (!modalStatusTouched && progress > (editingEntry.progress || 0) && ['PLANNING', 'PAUSED', 'DROPPED'].includes(status)) status = 'CURRENT';
-  if (total && progress >= total && status === 'CURRENT') status = 'COMPLETED';
-  const justCompleted = status === 'COMPLETED' && !wasCompleted;
 
+  let finishedFirst = false;
+  let finishedRewatch = false;
+  if (total && progress >= total && (status === 'REPEATING' || (wasRepeating && status === 'COMPLETED'))) {
+    status = 'COMPLETED';
+    repeat = Math.min(999, repeat + 1);
+    finishedRewatch = true;
+  } else if (wasRepeating && !total && status === 'COMPLETED' && progress > 0) {
+    repeat = Math.min(999, repeat + 1);
+    finishedRewatch = true;
+  } else if (total && progress >= total && status === 'CURRENT') {
+    status = 'COMPLETED';
+    finishedFirst = !wasCompleted && !wasRepeating;
+  } else if (wasRepeating && status === 'COMPLETED' && total && progress < total) {
+    // Cancelling an in-progress rewatch restores completed progress without incrementing repeat.
+    progress = total;
+  } else if (status === 'COMPLETED' && !wasCompleted && !wasRepeating) {
+    finishedFirst = true;
+  }
+
+  savingEntry = true;
   try {
-    await updateEntry(editingEntry.id, status, modalScore, progress, notes);
+    const res = await updateEntry(editingEntry.id, status, modalScore, progress, notes, repeat);
+    const saved = res?.SaveMediaListEntry;
     const idx = allEntries.findIndex(e => e.id === editingEntry.id);
     if (idx >= 0) {
-      allEntries[idx].score = modalScore;
-      allEntries[idx].status = status;
-      allEntries[idx].progress = progress;
-      allEntries[idx].notes = notes;
+      allEntries[idx].score = saved ? saved.score : modalScore;
+      allEntries[idx].status = saved ? saved.status : status;
+      allEntries[idx].progress = saved ? saved.progress : progress;
+      allEntries[idx].repeat = saved && saved.repeat != null ? saved.repeat : repeat;
+      allEntries[idx].notes = saved ? saved.notes : notes;
     }
+    const startedRewatch = status === 'REPEATING' && !wasRepeating;
     closeModal();
     renderList();
-    showToast(justCompleted ? T.completed : T.saved);
-    if (justCompleted && idx >= 0) maybeSuggestSequel(allEntries[idx]);
+    showToast(finishedRewatch ? T.rewatchDone : finishedFirst ? T.completed : startedRewatch ? T.rewatchStarted : T.saved);
+    if (finishedFirst && idx >= 0) maybeSuggestSequel(allEntries[idx]);
   } catch(e) {
     showToast(T.errPrefix + e.message);
+  } finally {
+    savingEntry = false;
   }
 }
 
@@ -1589,8 +1689,9 @@ function renderInfoModal(media) {
   // List controls: pick a status to add, or edit if already in the list.
   let controlsHtml;
   if (entry) {
+    const repPart = entry.repeat > 0 ? ` · ${T.exportRepeats} ${entry.repeat}` : '';
     controlsHtml = `<div class="field-group">
-      <div class="field-label">${T.inList}: ${T.status[entry.status] || entry.status}</div>
+      <div class="field-label">${T.inList}: ${statusLabel(entry.status)}${repPart}</div>
     </div>`;
   } else {
     const stBtns = Object.keys(T.status).map(s =>
@@ -2472,6 +2573,7 @@ function exportLine(e) {
   const kind = [m.format && (T.format[m.format] || m.format), year].filter(Boolean).join(', ');
   if (kind) parts.push(kind);
   if (prog || m.episodes) parts.push(`${prog}${m.episodes ? '/' + m.episodes : ''} ${T.epShort}`);
+  if (e.repeat > 0) parts.push(`${T.exportRepeats} ${e.repeat}`);
   if (e.score > 0) parts.push(`${T.exportScore} ${e.score}`);
   let line = '- ' + parts.join(' — ');
   const notes = (e.notes || '').replace(/\s+/g, ' ').trim();
@@ -2485,7 +2587,7 @@ const exportStatuses = () => {
   const have = new Set(allEntries.map(e => e.status));
   return [...EXPORT_ORDER.filter(s => have.has(s)), ...[...have].filter(s => !EXPORT_ORDER.includes(s))];
 };
-const exportLabel = s => s === 'REPEATING' ? T.exportRepeating : (T.status[s] || s);
+const exportLabel = statusLabel;
 
 // Held as what is left out, so every list starts ticked — including one that
 // first appears after the modal was last used.
@@ -2541,6 +2643,7 @@ function printCardHTML(e) {
   const year = m.seasonYear || (m.startDate && m.startDate.year);
   const meta = [m.format && (T.format[m.format] || m.format), year].filter(Boolean);
   if (e.status !== 'COMPLETED' && (prog || eps)) meta.push(`${prog}${eps ? '/' + eps : ''} ${T.epShort}`);
+  if (e.repeat > 0) meta.push(`↻ ${e.repeat}`);
   const score = e.score > 0 ? `<div class="ps-score">★ ${e.score}</div>` : '';
   return `<div class="ps-card">
     ${posterHTML(m, 'fluid', { eager: true, extra: score })}
@@ -2554,7 +2657,7 @@ function printSheetHTML() {
   const entries = allEntries.filter(e => picked.includes(e.status));
   const scored = entries.filter(e => e.score > 0);
   const avg = scored.length ? (scored.reduce((s, e) => s + e.score, 0) / scored.length).toFixed(1) : '—';
-  const eps = entries.reduce((s, e) => s + (e.progress || 0), 0);
+  const eps = entries.reduce((s, e) => s + (e.progress || 0) + (e.repeat || 0) * (e.media.episodes || 0), 0);
   let html = `<div class="ps-head">
     <img src="logo.png" class="ps-logo" alt="">
     <div class="ps-head-text">
@@ -2719,6 +2822,62 @@ function downloadListText() {
       btn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
   }, { passive: true });
+})();
+
+// ── REWATCH BUTTON: SHORT PRESS STARTS REWATCH, LONG PRESS OPENS COUNT INPUT ──
+(() => {
+  const btn = $('btn-rewatch');
+  const inp = $('modal-repeat');
+  if (!btn) return;
+  let timer = null, fired = false, activeId = null, startX = 0, startY = 0;
+
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+    activeId = null;
+    btn.classList.remove('holding');
+  };
+
+  btn.addEventListener('contextmenu', e => e.preventDefault());
+  btn.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    fired = false;
+    activeId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    btn.classList.add('holding');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      fired = true;
+      cancel();
+      openRepeatInline();
+    }, 550);
+  });
+  btn.addEventListener('pointermove', e => {
+    if (activeId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) cancel();
+  });
+  btn.addEventListener('pointerup', e => {
+    if (activeId !== e.pointerId) return;
+    const wasFired = fired;
+    cancel();
+    if (!wasFired) startRewatchFromModal();
+  });
+  btn.addEventListener('pointercancel', cancel);
+  btn.addEventListener('pointerleave', cancel);
+
+  // Keyboard accessibility: Enter/Space triggers rewatch cleanly.
+  btn.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      startRewatchFromModal();
+    }
+  });
+  if (inp) {
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); saveEntry(); }
+    });
+  }
 })();
 
 // ── DISMISS ON OUTSIDE CLICK ──
