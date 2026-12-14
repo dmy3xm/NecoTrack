@@ -2424,27 +2424,103 @@ async function dubResolve(mediaId) {
 }
 
 // ── SEQUEL SUGGESTION ──
-// Fired right after an entry becomes COMPLETED: offer its direct sequels for Planning.
-// The list query only carries relation ids, so titles/covers need one extra fetch.
-async function maybeSuggestSequel(entry) {
-  const listIds = new Set(allEntries.map(e => e.media.id));
-  const ids = (entry.media.relations?.edges || [])
-    .filter(e => e.relationType === 'SEQUEL' && e.node.type === 'ANIME' && !listIds.has(e.node.id))
-    .map(e => e.node.id);
-  if (!ids.length) return;
-  try {
-    const data = await gql(`
-      query($ids: [Int]) {
-        Page(perPage: 10) {
-          media(id_in: $ids, type: ANIME) {
-            id idMal title { romaji english } coverImage { medium large }
-            format episodes status startDate { year month day }
+// Fired right after an entry becomes COMPLETED: offer its sequels for Planning.
+// Non-OVAs always come first; when the only direct sequel is an OVA (e.g.
+// S1 → OVA → S2), walk forward through OVAs to surface the main sequel too.
+const SEQUEL_FIELDS = `id idMal title { romaji english } coverImage { medium large }
+  format episodes status startDate { year month day }`;
+const isOva = m => m.format === 'OVA';
+const animeSequelEdges = m => (m.relations?.edges || [])
+  .filter(e => e.relationType === 'SEQUEL' && e.node.type === 'ANIME');
+
+async function fetchSequelMedia(ids) {
+  const data = await gql(`
+    query($ids: [Int]) {
+      Page(perPage: 25) {
+        media(id_in: $ids, type: ANIME) {
+          ${SEQUEL_FIELDS}
+          relations {
+            edges {
+              relationType(version: 2)
+              node { type ${SEQUEL_FIELDS} }
+            }
           }
         }
       }
-    `, { ids });
-    const found = data.Page?.media || [];
-    if (found.length) renderSequelModal(getTitle(entry.media), found);
+    }
+  `, { ids });
+  return data.Page?.media || [];
+}
+
+async function maybeSuggestSequel(entry) {
+  const byId = new Map(allEntries.map(e => [e.media.id, e.media]));
+  const directIds = [...new Set(animeSequelEdges(entry.media).map(e => e.node.id))];
+  if (!directIds.length) return;
+
+  const unlistedDirectIds = directIds.filter(id => !byId.has(id));
+  const listedDirect = directIds.map(id => byId.get(id)).filter(Boolean);
+  const hasListedNonOva = listedDirect.some(m => !isOva(m));
+  if (!unlistedDirectIds.length && hasListedNonOva) return;
+
+  try {
+    const directFetched = unlistedDirectIds.length ? await fetchSequelMedia(unlistedDirectIds) : [];
+    const directNonOvas = directFetched.filter(m => !isOva(m));
+    const directOvas = directFetched.filter(isOva);
+
+    if (directNonOvas.length || hasListedNonOva) {
+      const list = [...directNonOvas, ...directOvas];
+      if (list.length) renderSequelModal(getTitle(entry.media), list);
+      return;
+    }
+
+    const visited = new Set([entry.media.id, ...directIds]);
+    const foundNonOvas = new Map();
+    let frontier = [...directFetched, ...listedDirect];
+
+    for (let hop = 0; hop < 3 && frontier.length; hop++) {
+      const nextFrontier = [];
+      const needFetchIds = [];
+      const nextOvaIds = [];
+      let hitNonOva = false;
+
+      for (const ova of frontier) {
+        for (const edge of animeSequelEdges(ova)) {
+          const n = edge.node;
+          if (visited.has(n.id)) continue;
+          visited.add(n.id);
+
+          const known = byId.get(n.id) || ('format' in n ? n : null);
+          if (!known) {
+            needFetchIds.push(n.id);
+          } else if (!isOva(known)) {
+            hitNonOva = true;
+            if (!byId.has(known.id)) foundNonOvas.set(known.id, known);
+          } else if (known.relations) {
+            nextFrontier.push(known);
+          } else {
+            nextOvaIds.push(known.id);
+          }
+        }
+      }
+
+      if (needFetchIds.length) {
+        for (const m of await fetchSequelMedia(needFetchIds)) {
+          if (!isOva(m)) {
+            hitNonOva = true;
+            if (!byId.has(m.id)) foundNonOvas.set(m.id, m);
+          } else {
+            nextFrontier.push(m);
+          }
+        }
+      }
+
+      if (hitNonOva || hop + 1 >= 3) break;
+      if (nextOvaIds.length) nextFrontier.push(...await fetchSequelMedia(nextOvaIds));
+      frontier = nextFrontier;
+    }
+
+    const list = [...foundNonOvas.values(), ...directOvas];
+    if (list.length) renderSequelModal(getTitle(entry.media), list);
   } catch(e) {
     // A failed suggestion must not stack an error toast on top of "Completed!".
   }
